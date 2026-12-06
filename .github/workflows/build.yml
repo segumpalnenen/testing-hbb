@@ -1,0 +1,69 @@
+name: Build HBB APK
+
+on:
+  repository_dispatch:
+    types: [build]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check secret
+        env:
+          PRIVATE_REPO_PAT: ${{ secrets.PRIVATE_REPO_PAT }}
+        run: |
+          if [ -z "$PRIVATE_REPO_PAT" ]; then
+            echo "::error::Secret PRIVATE_REPO_PAT belum dipasang di repo testing-hbb — build dibatalkan."
+            exit 1
+          fi
+
+      - name: Checkout source (private)
+        uses: actions/checkout@v4
+        with:
+          repository: segumpalnenen/hbb
+          token: ${{ secrets.PRIVATE_REPO_PAT }}
+          path: src
+
+      - name: Install apktool
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq apktool
+
+      - name: Download Android build-tools r34
+        run: |
+          curl -fSL -o /tmp/bt.zip https://dl.google.com/android/repository/build-tools_r34-linux.zip
+          unzip -q /tmp/bt.zip -d /tmp/bt
+          echo "BT=/tmp/bt/android-14" >> $GITHUB_ENV
+
+      - name: Build with apktool
+        working-directory: src
+        run: apktool b --use-aapt2 apktool-src -o hbb-unsigned.apk
+
+      - name: Zipalign and sign
+        working-directory: src
+        run: |
+          $BT/zipalign -p 4 hbb-unsigned.apk hbb-aligned.apk
+          $BT/apksigner sign --ks hbb-release.keystore \
+            --ks-key-alias hbb \
+            --ks-pass pass:hbbkeystore --key-pass pass:hbbkeystore \
+            --out HBB.apk hbb-aligned.apk
+          $BT/apksigner verify HBB.apk
+          $BT/aapt2 dump badging HBB.apk | head -8
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HBB-apk
+          path: src/HBB.apk
+          retention-days: 1
+
+      - name: Rolling release (latest)
+        uses: ncipollo/release-action@v1
+        with:
+          tag: latest
+          name: HBB latest
+          allowUpdates: true
+          replacesArtifacts: true
+          artifacts: src/HBB.apk
